@@ -3611,6 +3611,14 @@ export class Settings {
         });
         return;
       }
+      if (chosen === id && account.xtream && !reviewedSnapshots.some(([reviewedId]) => reviewedId === id)) {
+        // Keep the same account's choices unless the viewer reviewed the new catalog.
+        const previousKey = `${normalizeXtreamBaseUrl(previous.url)}|${previous.xtream?.username ?? ''}`;
+        const filter = this.cardLiveCategories(id, previousKey);
+        if (filter) account.xtream.liveCategories = filter;
+        const snapshot = StorageService.getLiveCategorySnapshot(id);
+        if (snapshot) reviewedSnapshots.push([id, snapshot]);
+      }
       account.id = chosen;
     }
 

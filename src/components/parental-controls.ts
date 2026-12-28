@@ -25,7 +25,7 @@ import { InputMode } from '../navigation/input-mode';
 import { isHovered } from '../navigation/focus-ring';
 import { StorageService } from '../services/storage-service';
 import { PlaylistService } from '../services/playlist-service';
-import { channelKey, groupDisplayLabel } from '../utils/channel';
+import { alternateChannelKeys, channelKey, channelUrlKey, groupDisplayLabel } from '../utils/channel';
 import { isEnabledXtreamAccount, isSourceEnabled, selectedXtreamAccount } from '../utils/playlist';
 import {
   loadSeries,
@@ -98,6 +98,7 @@ interface ItemEntry {
   key: string;
   name: string;
   target: ParentalItemTarget;
+  sourceTarget?: LiveChannelTarget;
   ruleKey?: string;
   // A channel or title inherits protection from any of its groups.
   parents?: Array<LiveGroupTarget | CatalogCategoryTarget>;
@@ -131,6 +132,18 @@ function channelKeyOf(item: ItemEntry): string {
 
 function itemTarget(item: ItemEntry): LiveChannelTarget | CatalogItemTarget {
   return item.target as LiveChannelTarget | CatalogItemTarget;
+}
+
+// Playback honors both sides of a merged row. Edits affect only the selected source.
+function sourceTarget(channel: Channel, source: PlaylistEntry, incomplete: boolean): LiveChannelTarget {
+  const key = channelKey(channel);
+  let alternateKeys = alternateChannelKeys(channel, key);
+  if ((channel.playlistIds.length > 1 || incomplete) && alternateKeys.length) {
+    const manual = channelUrlKey(channel);
+    if (source.source !== 'xtream') return { kind: 'live-channel', channelKey: manual };
+    alternateKeys = alternateKeys.filter(other => other !== manual);
+  }
+  return { kind: 'live-channel', channelKey: key, alternateKeys };
 }
 
 function sameInputs(a: unknown[], b: unknown[]): boolean {
@@ -178,6 +191,7 @@ export class ParentalControls {
   // Item rule key -> owning group keys, so "Mixed" holds for every group, not
   // only the one whose items are loaded.
   private memberGroups = new Map<string, string[]>();
+  private readonly memberAlternates = new Map<string, readonly string[]>();
   private memberGroupsRevision = 0;
   private groupSummaryCache: (Pick<RuleSummary, 'lockedGroups' | 'suggestions'> & { inputs: unknown[] }) | null = null;
   private mixedCache: { inputs: unknown[]; mixedGroups: Set<string> } | null = null;
@@ -557,6 +571,7 @@ export class ParentalControls {
     this.groups = [];
     this.groupVirtualizer.setScrollOffset(0);
     this.memberGroups = new Map();
+    this.memberAlternates.clear();
     this.groupsByKey.clear();
     this.ruledItems.clear();
     this.memberGroupsRevision++;
@@ -583,7 +598,7 @@ export class ParentalControls {
           };
           if (hasRules) {
             for (const member of members) {
-              if (ParentalControlService.itemRuleByKey(ruleKey(member))) this.recordMember(member, group);
+              if (this.memberRule(ruleKey(member))) this.recordMember(member, group);
             }
           }
           return group;
@@ -896,7 +911,7 @@ export class ParentalControls {
           if (ParentalControlService.hasItemRules()) {
             for (const item of items) {
               const key = ruleKey(item);
-              if (ParentalControlService.itemRuleByKey(key)) {
+              if (this.memberRule(key)) {
                 this.ruledItems.set(key, item);
                 this.recordMember(item, group);
               }
@@ -918,29 +933,39 @@ export class ParentalControls {
     return this.itemsLoad;
   }
 
-  // Rules key a channel by channelKey, which token-only copies share: one row
-  // per key, or the duplicate data-key breaks morph and focus.
+  private manualSourceUnavailable(): boolean {
+    return this.sources.some(source => source.kind === 'live' && source.account.source !== 'xtream'
+      && (!isSourceEnabled(source.account) || PlaylistService.hasFailedSource([source.account.id])));
+  }
+
+  // Deduplicate by the selected source's key. Two manual URLs can share one catalog ID.
   private liveItems(channels: Channel[]): ItemEntry[] {
     const seen = new Set<string>();
     const items: ItemEntry[] = [];
+    const source = this.sources[this.sourceIndex].account;
+    const incomplete = this.manualSourceUnavailable();
     for (const channel of channels) {
-      const item = this.liveItem(channel);
-      if (seen.has(item.key)) continue;
-      seen.add(item.key);
+      const { target, parents } = liveParentalRequest(channel);
+      if (target.kind !== 'live-channel') continue;
+      const editable = target.alternateKeys && (channel.playlistIds.length > 1 || incomplete)
+        ? sourceTarget(channel, source, incomplete) : undefined;
+      const key = editable?.channelKey ?? target.channelKey;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (key !== target.channelKey) {
+        target.alternateKeys = [target.channelKey, ...(target.alternateKeys ?? []).filter(other => other !== key)];
+        target.channelKey = key;
+      }
+      const item: ItemEntry = { key: `live:${key}`, name: channel.name, target, parents };
+      if (editable) item.sourceTarget = editable;
+      if (target.alternateKeys) this.memberAlternates.set(ruleKey(item), target.alternateKeys);
       items.push(item);
     }
     return items;
   }
 
-  private liveItem(channel: Channel): ItemEntry {
-    const key = channelKey(channel);
-    const request = liveParentalRequest(channel);
-    return {
-      key: `live:${key}`,
-      name: channel.name,
-      target: request.target,
-      parents: request.parents,
-    };
+  private memberRule(key: string) {
+    return ParentalControlService.itemRuleByKey(key, this.memberAlternates.get(key));
   }
 
   private vodItem(item: VodItem): ItemEntry {
@@ -1046,13 +1071,14 @@ export class ParentalControls {
       const item = this.items[Number(itemIndex)];
       const group = this.groups[this.groupIndex];
       if (!item || !group) return;
-      ParentalControlService.setItemLocked(
-        itemTarget(item),
-        this.itemParents(item, group),
-        !this.isItemLocked(item, group),
-      );
+      const locked = !this.isItemLocked(item, group);
+      const target = item.sourceTarget ?? itemTarget(item);
+      ParentalControlService.setItemLocked(target, this.itemParents(item, group), locked);
+      if (locked && item.sourceTarget && !this.isItemLocked(item, group)) {
+        ParentalControlService.setItemRule(target, 'protect');
+      }
       this.recordMember(item, group);
-      if (ParentalControlService.itemRuleByKey(ruleKey(item))) this.ruledItems.set(ruleKey(item), item);
+      if (this.memberRule(ruleKey(item))) this.ruledItems.set(ruleKey(item), item);
       else this.ruledItems.delete(ruleKey(item));
       this.render();
       // A keyed morph keeps the row; a late refocus would undo keys pressed since.
@@ -1079,7 +1105,15 @@ export class ParentalControls {
     await this.loadItems(this.groupIndex);
     if (this.groups[this.groupIndex]?.key !== group.key) return;
     ParentalControlService.setGroupProtected(groupTarget(group), locked);
-    ParentalControlService.clearItemRules(this.items.map(itemTarget));
+    ParentalControlService.clearItemRules(this.items.map(item => item.sourceTarget ?? item.target));
+    // A shared row can still carry an allow rule from the other source.
+    if (locked) {
+      const exceptions: LiveChannelTarget[] = [];
+      for (const item of this.items) {
+        if (item.sourceTarget && !this.isItemLocked(item, group)) exceptions.push(item.sourceTarget);
+      }
+      if (exceptions.length) ParentalControlService.protectItems(exceptions);
+    }
     this.render();
   }
 
@@ -1096,9 +1130,15 @@ export class ParentalControls {
   private unlockAllGroups(): void {
     const source = this.sources[this.sourceIndex];
     if (!source || !this.groups.length) return;
-    const channelKeys = source.kind === 'live'
-      ? PlaylistService.getByGroup('builtin:all', source.account.id).map(channelKey)
-      : [];
+    const channelKeys: string[] = [];
+    if (source.kind === 'live') {
+      const incomplete = this.manualSourceUnavailable();
+      for (const channel of PlaylistService.getByGroup('builtin:all', source.account.id)) {
+        const target = sourceTarget(channel, source.account, incomplete);
+        channelKeys.push(target.channelKey);
+        if (target.alternateKeys) for (const key of target.alternateKeys) channelKeys.push(key);
+      }
+    }
     ParentalControlService.clearSourceRules(source.kind, source.account.id, channelKeys);
     this.render();
   }
@@ -1125,7 +1165,7 @@ export class ParentalControls {
     }
     if (previous && sameInputs(previous, groupKeys)) return;
     this.memberGroups.set(itemKey, groupKeys);
-    if (previous || groupKeys.length > 1 || ParentalControlService.itemRuleByKey(itemKey)) {
+    if (previous || groupKeys.length > 1 || this.memberRule(itemKey)) {
       this.memberGroupsRevision++;
     }
   }
@@ -1178,7 +1218,7 @@ export class ParentalControls {
   }
 
   private hasItemException(item: ItemEntry, group: GroupEntry): boolean {
-    const rule = ParentalControlService.itemRuleByKey(ruleKey(item));
+    const rule = item.sourceTarget ? ParentalControlService.itemRule(item.sourceTarget) : this.memberRule(ruleKey(item));
     return !!rule && (rule === 'protect') !== ParentalControlService.parentsLocked(this.itemParents(item, group));
   }
 
@@ -1408,7 +1448,7 @@ export class ParentalControls {
     if (!group) return;
     await this.loadItems(this.groupIndex);
     if (this.groups[this.groupIndex]?.key !== group.key) return;
-    ParentalControlService.clearItemRules(this.items.map(itemTarget));
+    ParentalControlService.clearItemRules(this.items.map(item => item.sourceTarget ?? item.target));
     this.render();
   }
 
@@ -1417,7 +1457,7 @@ export class ParentalControls {
     const mixed = new Set<string>();
     if (!this.memberGroups.size) return mixed;
     for (const [key, groupKeys] of this.memberGroups) {
-      const rule = ParentalControlService.itemRuleByKey(key);
+      const rule = this.memberRule(key);
       if (!rule && groupKeys.length === 1) continue;
       const locked = rule ? rule === 'protect' : groupKeys.some(groupKey => {
         const group = this.groupsByKey.get(groupKey);

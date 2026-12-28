@@ -9,6 +9,7 @@ const { storageMock, cacheMock, fetchTextMock, heldReleaseMock } = vi.hoisted(()
     selectedXtream: null as string | null,
     getLoadedPlaylists: vi.fn((): PlaylistEntry[] => []),
     liveChannelKeys: vi.fn((): import('./xtream-live-keys').LiveKeys => ({})),
+    unconfirmedLiveKeys: () => new Set<string>(),
     canMigrateLiveChannels: () => true,
     getParentalControl: vi.fn(() => null),
     migrateLiveChannels: vi.fn(async (moves: ReadonlyMap<string, string>, keys: import('./xtream-live-keys').LiveKeys) => {
@@ -791,7 +792,7 @@ http://host:8080/live/u1/p1/102.ts`;
     storageMock.getPlaylists.mockReturnValue([{ ...storageMock.getPlaylists()[0], id: 'other' }]);
     await PlaylistService.refresh();
     expect(PlaylistService.channels.map(ch => ch.url)).toEqual(['http://edge/a']);
-    expect(PlaylistService.channels.map(channelKey)).toEqual([channelKey(channel({ url: 'http://edge/a' }))]);
+    expect(PlaylistService.channels.map(channelKey)).toEqual(['xc:other:url:' + channelKey(channel({ url: 'http://edge/a' }))]);
   });
 
 

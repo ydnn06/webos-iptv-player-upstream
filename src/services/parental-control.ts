@@ -628,13 +628,7 @@ class ParentalControlServiceImpl {
   private ruleDecision(
     request: Pick<ParentalAccessRequest, 'target' | 'parents'>,
   ): ParentalAccessDecision {
-    let itemRule = this.config.itemRules[parentalTargetKey(request.target)];
-    if (request.target.kind === 'live-channel' && request.target.alternateKeys) {
-      for (const key of request.target.alternateKeys) {
-        if (itemRule === 'protect') break;
-        itemRule = this.config.itemRules['live-channel|' + part(key)] ?? itemRule;
-      }
-    }
+    const itemRule = this.itemRule(request.target);
     if (itemRule === 'allow') return { allowed: true };
     if (itemRule === 'protect' || this.parentsLocked(request.parents)) {
       return {
@@ -914,15 +908,22 @@ class ParentalControlServiceImpl {
   }
 
   itemRule(target: LiveChannelTarget | CatalogItemTarget): ParentalRuleValue | null {
-    return this.itemRuleByKey(parentalTargetKey(target));
+    return this.itemRuleByKey(parentalTargetKey(target), target.kind === 'live-channel' ? target.alternateKeys : undefined);
   }
 
   hasItemRules(): boolean {
     return Object.keys(this.config.itemRules).length > 0;
   }
 
-  itemRuleByKey(key: string): ParentalRuleValue | null {
-    return this.config.itemRules[key] ?? null;
+  itemRuleByKey(key: string, alternates?: readonly string[]): ParentalRuleValue | null {
+    let rule = this.config.itemRules[key];
+    if (alternates) {
+      for (const other of alternates) {
+        if (rule === 'protect') break;
+        rule = this.config.itemRules['live-channel|' + part(other)] ?? rule;
+      }
+    }
+    return rule ?? null;
   }
 
   setItemRule(
@@ -1013,9 +1014,21 @@ class ParentalControlServiceImpl {
     this.persist('group-rules', `count=${targets.length}`, `locked=${String(protectedValue)}`);
   }
 
+  protectItems(items: LiveChannelTarget[]): void {
+    const itemRules = { ...this.config.itemRules };
+    for (const item of items) itemRules[parentalTargetKey(item)] = 'protect';
+    this.config = { ...this.config, itemRules };
+    this.persist('item-rules', `count=${items.length}`, 'rule=protect');
+  }
+
   clearItemRules(items: Array<LiveChannelTarget | CatalogItemTarget>): void {
     const itemRules = { ...this.config.itemRules };
-    for (const item of items) delete itemRules[parentalTargetKey(item)];
+    for (const item of items) {
+      delete itemRules[parentalTargetKey(item)];
+      if (item.kind === 'live-channel' && item.alternateKeys) {
+        for (const other of item.alternateKeys) delete itemRules['live-channel|' + part(other)];
+      }
+    }
     this.config = { ...this.config, itemRules };
     this.persist('item-rules-cleared', `count=${items.length}`);
   }

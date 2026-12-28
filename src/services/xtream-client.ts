@@ -608,7 +608,7 @@ function catalogCategory(row: Record<string, unknown>): VodCategory {
 function parseLiveStreams(value: unknown): XtreamLiveStream[] {
   const streams: XtreamLiveStream[] = [];
   for (const stream of asArray(value)) {
-    const streamId = toStr(stream.stream_id);
+    const streamId = toStr(stream.stream_id).trim();
     if (!streamId) continue;
     const primary = categoryId(stream.category_id);
     const item: XtreamLiveStream = {

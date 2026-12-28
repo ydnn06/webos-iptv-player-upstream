@@ -3886,7 +3886,7 @@ describe('Settings Xtream Live categories', () => {
     });
   });
 
-  it('drops the stored filter on save when the username changes', () => {
+  it('drops the stored filter when using the changed username as a new account', () => {
     state.playlists = [account({ liveCategories: { mode: 'include', ids: ['c1'] } })];
     settings.render();
     container.querySelector<HTMLInputElement>('#xtream-entries .xtream-username')!.value = 'u2';
@@ -3898,7 +3898,10 @@ describe('Settings Xtream Live categories', () => {
   });
 
   it('lets Back abandon an address change and keeps the account only on explicit selection', () => {
-    state.playlists = [account()];
+    const liveCategories = { mode: 'include' as const, ids: ['c1'] };
+    const snapshot = { knownIds: ['c1'], announcedIds: ['c2'], counts: { c1: 4, c2: 1 } };
+    state.playlists = [account({ liveCategories })];
+    snapshots.set('x1', snapshot);
     settings.render();
     container.querySelector<HTMLInputElement>('#xtream-entries .xtream-url')!.value = 'http://host2';
     click('#save-settings');
@@ -3907,7 +3910,8 @@ describe('Settings Xtream Live categories', () => {
     click('#save-settings');
     Focus.owner()!.handle('left');
     Focus.owner()!.handle('select');
-    expect(savedXtream()[0]).toMatchObject({ id: 'x1', url: 'http://host2' });
+    expect(savedXtream()[0]).toMatchObject({ id: 'x1', url: 'http://host2', xtream: { liveCategories } });
+    expect(storageMock.setLiveCategorySnapshot).toHaveBeenCalledWith('x1', snapshot);
   });
 
   it('asks for credentials instead of opening the picker on an incomplete card', async () => {
@@ -3976,7 +3980,7 @@ describe('Settings Xtream Live categories', () => {
   });
 
   it('keeps the reviewed snapshot when the account is re-pointed before the picker opens', async () => {
-    state.playlists = [account()];
+    state.playlists = [account({ liveCategories: { mode: 'exclude', ids: ['c2'] } })];
     snapshots.set('x1', { knownIds: ['c1'], announcedIds: [], counts: {} });
     storageMock.setLiveCategorySnapshot.mockImplementation(
       ((id: string, snap: XtreamLiveCategorySnapshot) => { snapshots.set(id, snap); }) as () => void,
@@ -3996,6 +4000,7 @@ describe('Settings Xtream Live categories', () => {
     Focus.owner()!.handle('left');
     Focus.owner()!.handle('select');
     expect(savedXtream()[0].xtream?.username).toBe('u2');
+    expect(savedXtream()[0].xtream?.liveCategories).toBeUndefined();
     expect(snapshots.get('x1')).toEqual({ knownIds: ['c1', 'c2', 'c3'], announcedIds: [], counts: {} });
     storageMock.setLiveCategorySnapshot.mockReset();
     storageMock.setPlaylists.mockReset();

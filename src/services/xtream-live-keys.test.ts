@@ -54,6 +54,48 @@ it('migrates an inactive account after a password and format change', async () =
   expect((await boot()).liveChannelKeys()).toEqual({});
 });
 
+it.each(['ch1', ' 101 '])('keeps a direct stream’s records on its catalog ID %s after a password change', async id => {
+  let url = 'http://edge/a';
+  const key = fnv1a(url);
+  const stable = 'xc:a:' + id.trim();
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0]]));
+  localStorage.setItem('iptv_favorites', JSON.stringify([key]));
+  localStorage.setItem('iptv_reminders', JSON.stringify([{ channelKey: key, playlistIds: ['a'],
+    channelName: 'Alpha', title: 'Show', startMs: 5000, stopMs: 6000 }]));
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + url : JSON.stringify([{ stream_id: id, direct_source: url }])));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ParentalControlService: parental, liveParentalRequest } = await import('./parental-control');
+  const { ReminderService } = await import('./reminder-service');
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a'],
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { ['live-channel|' + key]: 'protect' } });
+  parental.reload();
+  const [first] = await PlaylistService.load();
+  expect(parental.protects(liveParentalRequest(first))).toBe(true);
+  expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([first]);
+  url = 'http://edge/b';
+  storage.setPlaylists([{ ...accounts[0], xtream: { username: 'a', password: 'new', liveOutput: 'm3u8' } }]);
+  const [changed] = await PlaylistService.refresh();
+  ReminderService.prune(1000);
+  expect(parental.protects(liveParentalRequest(changed))).toBe(true);
+  expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([changed]);
+  expect(ReminderService.has(stable, 5000)).toBe(true);
+  await storage.flush();
+  const next = await boot();
+  expect(next.getFavorites()).toEqual([stable]);
+  expect(next.getReminders()[0]?.channelKey).toBe(stable);
+  expect(next.getParentalControl()?.itemRules).toEqual({ ['live-channel|' + encodeURIComponent(stable)]: 'protect' });
+});
+
+it('keeps a confirmed portal match when the new format adds a query', () => {
+  const key = fnv1a('http://host/panel/live/b/old/101.ts');
+  const keys = new Set([key]);
+  const account = initialLiveKeys(accounts, keys).pending!.accounts[1];
+  const row = { url: 'http://host/panel/live/b/new/101.m3u8?profile=hd', liveStreamId: '101' } as Channel;
+  expect(originalKeys(row, '101', account, keys)).toContain(key);
+});
+
 it('matches an old CDN format with a catalog-confirmed direct address and fixed query', () => {
   const url = 'http://edge/live/b/old/101.ts?profile=hd';
   const keys = new Set([fnv1a(url)]);
@@ -254,17 +296,23 @@ it('leaves a disabled manual source its shared favorite and lock across restart'
   const manual = { id: 'm', name: 'Manual', url: 'http://host/list', enabled: false };
   const url = 'http://edge/a';
   const key = fnv1a(url);
+  let online = true;
   localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0], manual]));
   localStorage.setItem('iptv_favorites', JSON.stringify([key]));
   vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('player_api.php')
-    ? JSON.stringify([{ stream_id: 101, direct_source: url }]) : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url));
+    ? online ? JSON.stringify([{ stream_id: 101, direct_source: url }]) : '{}' : '#EXTM3U\n#EXTINF:-1,Alpha\n' + url));
   const storage = await boot();
-  const { ParentalControlService: parental } = await import('./parental-control');
+  const { ParentalControlService: parental, liveParentalRequest: request } = await import('./parental-control');
   storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a', 'live|m'],
     pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { ['live-channel|' + key]: 'protect' } });
   parental.reload();
   const { PlaylistService } = await import('./playlist-service');
   await PlaylistService.load();
+  online = false;
+  storage.setPlaylists([{ ...accounts[0], xtream: { username: 'a', password: 'new' } }, manual]);
+  const [offline] = await PlaylistService.refresh();
+  expect(parental.protects(request(offline))).toBe(true);
+  expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([offline]);
   await storage.flush();
   expect(storage.getFavorites()).toEqual([key]);
   const next = await boot();
@@ -490,6 +538,110 @@ it('does not resolve an ambiguous legacy alarm during an outage', async () => {
   const { ReminderService } = await import('./reminder-service');
   await PlaylistService.load();
   expect(ReminderService.resolveLaunchChannel({ reminderChannelKey })).toBe(-1);
+});
+
+it('keeps a new lock on its account even when the address has a pending legacy favorite', async () => {
+  const url = 'http://edge/a';
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  localStorage.setItem('iptv_favorites', JSON.stringify([fnv1a(url)]));
+  let online = false;
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + url : online ? JSON.stringify([{ stream_id: 101, direct_source: url }]) : '{}'));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ParentalControlService: parental, liveParentalRequest } = await import('./parental-control');
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a', 'live|b'],
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' } });
+  parental.reload();
+  const [first] = await PlaylistService.load();
+  expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([first]);
+  parental.setItemRule(liveParentalRequest(first).target, 'protect');
+  online = true;
+  storage.setSelectedXtreamAccountId('b');
+  const [other] = await PlaylistService.refresh();
+  expect(parental.protects(liveParentalRequest(other))).toBe(false);
+  storage.setSelectedXtreamAccountId('a');
+  const [recovered] = await PlaylistService.refresh();
+  expect(parental.protects(liveParentalRequest(recovered))).toBe(true);
+});
+
+it('keeps edits made during a catalog outage with the account that made them', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify(accounts));
+  const urls = ['http://edge/a?token=1', 'http://edge/a?token=2'];
+  let online = false;
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + urls[0] + '\n#EXTINF:-1,Bravo\n' + urls[1]
+    : online ? JSON.stringify(urls.map((url, i) => ({ stream_id: 101 + i, direct_source: url }))) : '{}'));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ParentalControlService: parental, liveParentalRequest } = await import('./parental-control');
+  const { channelKey } = await import('../utils/channel');
+  const [first] = await PlaylistService.load();
+  const key = channelKey(first);
+  storage.setFavorites([key]);
+  storage.setReminders([{ channelKey: key, playlistIds: ['a'], channelName: 'Alpha',
+    title: 'Show', startMs: 5000, stopMs: 6000 }]);
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a', 'live|b'],
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' } });
+  parental.reload();
+  parental.setItemRule(liveParentalRequest(first).target, 'protect');
+  expect(parental.guardsSourceRemoval('a')).toBe(true);
+  expect(parental.guardsSourceRemoval('b')).toBe(false);
+  storage.setSelectedXtreamAccountId('b');
+  await storage.flush();
+  online = true;
+  const next = await boot();
+  const { PlaylistService: fresh } = await import('./playlist-service');
+  const { ParentalControlService: rules, liveParentalRequest: request } = await import('./parental-control');
+  const { ReminderService } = await import('./reminder-service');
+  rules.reload();
+  const [other] = await fresh.load();
+  expect(rules.protects(request(other))).toBe(false);
+  expect(fresh.getByGroup('builtin:favorites')).toEqual([]);
+  next.setSelectedXtreamAccountId('a');
+  const [recovered, sibling] = await fresh.refresh();
+  ReminderService.prune(1000);
+  expect(rules.protects(request(recovered))).toBe(true);
+  expect(rules.protects(request(sibling))).toBe(false);
+  expect(fresh.getByGroup('builtin:favorites')).toEqual([recovered]);
+  expect(next.getFavorites()).toEqual(['xc:a:101']);
+  expect(next.getReminders()[0]?.channelKey).toBe('xc:a:101');
+  expect(ReminderService.resolveLaunchChannel({ reminderChannelKey: key })).toBe(0);
+  online = false;
+  next.setPlaylists([{ ...accounts[0], xtream: { username: 'a', password: 'new' } }]);
+  const [same, different] = await fresh.refresh();
+  expect(rules.protects(request(same))).toBe(true);
+  expect(rules.protects(request(different))).toBe(false);
+});
+
+it('keeps the same direct channel protected during a password change and catalog outage', async () => {
+  localStorage.setItem('iptv_playlists', JSON.stringify([accounts[0]]));
+  const url = 'http://edge/a';
+  let online = true;
+  vi.stubGlobal('fetch', async (request: string) => new Response(request.includes('get.php')
+    ? '#EXTM3U\n#EXTINF:-1,Alpha\n' + url : online ? JSON.stringify([{ stream_id: 101, direct_source: url }]) : '{}'));
+  const storage = await boot();
+  const { PlaylistService } = await import('./playlist-service');
+  const { ParentalControlService: parental, liveParentalRequest } = await import('./parental-control');
+  const { channelKey } = await import('../utils/channel');
+  const [first] = await PlaylistService.load();
+  storage.setFavorites([channelKey(first)]);
+  storage.setParentalControl({ ...parental.snapshot(), enabled: true, approvedSources: ['live|a'],
+    pin: { algorithm: 'sha256', salt: 's1', digest: 'd1' }, itemRules: { 'live-channel|xc%3Aa%3A101': 'protect' } });
+  parental.reload();
+  online = false;
+  storage.setPlaylists([{ ...accounts[0], xtream: { username: 'a', password: 'new' } }]);
+  const shown: string[] = [];
+  const options = { onChannels: () => shown.push(...PlaylistService.channels.map(channelKey)) };
+  for (let i = 0; i < 2; i++) {
+    const [row] = await PlaylistService.refresh(undefined, options);
+    expect(parental.protects(liveParentalRequest(row))).toBe(true);
+    expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([row]);
+  }
+  expect(shown).not.toContain(fnv1a(url));
+  storage.setPlaylists([accounts[1]]);
+  await PlaylistService.refresh();
+  expect(PlaylistService.getByGroup('builtin:favorites')).toEqual([]);
 });
 
 it('uses the last confirmed list across refresh and restart without saving an outage snapshot', async () => {

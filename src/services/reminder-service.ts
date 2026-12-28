@@ -34,9 +34,10 @@ function indexOfChannelKey(channels: Channel[], chKey: string): number {
 // A system alarm can outlive its local reminder. Never guess between token variants.
 function launchKey(raw: unknown): string | null {
   const key = parseReminderChannelKey(raw);
-  if (!key || !/^[0-9a-f]{8}$/.test(key)) return key;
+  if (!key) return null;
   const migrated = StorageService.migratedAlarmKey(key);
   if (migrated) return migrated;
+  if (!/^[0-9a-f]{8}$/.test(key)) return key;
   const channels = PlaylistService.getUnconcealedChannels();
   const alarms = StorageService.getReminders().filter(item => item.channelKey === key);
   let match: string | null = null;

@@ -134,7 +134,7 @@ for (const layout of ['schedule', 'timeline']) {
       await key(page, 13);
       await server.waitForRequest(r => r.pathname.startsWith('/timeshift/'));
     }
-    expect(server.actions().filter(action => action === 'get_simple_data_table')).toHaveLength(1);
+    await expect.poll(() => server.actions().filter(action => action === 'get_simple_data_table')).toHaveLength(1);
   });
 }
 
@@ -272,7 +272,8 @@ test('a legacy channel keeps its records only when the viewer keeps the account'
   await page.addInitScript(({ url, key, version }) => {
     if (localStorage.getItem('iptv_playlists')) return;
     localStorage.setItem('iptv_playlists', JSON.stringify([{
-      id: 'x1', name: 'Account 1', source: 'xtream', url, xtream: { username: 'u1', password: 'p1' },
+      id: 'x1', name: 'Account 1', source: 'xtream', url,
+      xtream: { username: 'u1', password: 'p1', liveCategories: { mode: 'include', ids: ['1'] } },
     }]));
     localStorage.setItem('iptv_favorites', JSON.stringify([key]));
     localStorage.setItem('iptv_reminders', JSON.stringify([{
@@ -302,6 +303,7 @@ test('a legacy channel keeps its records only when the viewer keeps the account'
   await liveLoaded(page);
   await page.reload();
   await expect(row).toContainText('Charlie');
+  await expect(page.locator('.channel-main .channel-item')).toHaveCount(1);
   await expect(row).toHaveAttribute('data-channel-key', 'xc:x1:101');
   await expect(row.locator('.favorite-glyph.set')).toBeVisible();
   expect(await readUserDataStore(page, 'favorites')).toEqual([{ key: 'favorite:xc:x1:101', value: 'xc:x1:101' }]);
@@ -310,6 +312,7 @@ test('a legacy channel keeps its records only when the viewer keeps the account'
   await page.keyboard.press('Enter');
   await expect(row).toContainText('Alpha');
   await expect(row).not.toHaveAttribute('data-channel-key', 'xc:x1:101');
+  await expect(page.locator('.channel-main .channel-item')).toHaveCount(2);
   await expect(row.locator('.favorite-glyph.set')).toHaveCount(0);
 });
 
@@ -369,11 +372,16 @@ async function checkCatalogRecovery(page: Page, failure: string): Promise<void> 
   await enterTab(page, 'settings');
   const refreshed = page.waitForResponse(r => r.url().includes('action=get_live_streams'));
   await page.click('#refresh-data');
-  expect(await (await refreshed).json()).toMatchObject([{ stream_id: 101 }, { stream_id: 102 }]);
-  await expect.poll(() => outcomes.some(line => line.includes('available=1'))).toBe(true);
+  expect((await refreshed).ok()).toBe(true);
+  await expect.poll(() => outcomes.some(line => line.includes('available=1') && line.includes('items=2'))).toBe(true);
   await enterTab(page, 'live');
   await liveLoaded(page);
-  await expect(page.locator('.channel-main .channel-item').first()).toContainText('Alpha');
+  // The catalog worker can exit before Playwright reads its response body.
+  // Check both identities that actually reached the channel list.
+  const rows = page.locator('.channel-main .channel-item');
+  await expect(rows.first()).toContainText('Alpha');
+  await expect(rows.first()).toHaveAttribute('data-channel-key', 'xc:x1:101');
+  await expect(rows.nth(1)).toHaveAttribute('data-channel-key', 'xc:x1:102');
 }
 
 test('shows movie_data when the panel omits the info block', async ({ page }) => {

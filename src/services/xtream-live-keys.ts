@@ -1,5 +1,5 @@
 import type { Channel, PlaylistEntry } from '../types';
-import { bindChannelKey, channelUrlKey, fnv1a, channelIdentityUrl, stableStreamUrl } from '../utils/channel-identity';
+import { bindChannelKey, channelExactStreamKey, channelUrlKey, fnv1a, channelIdentityUrl, stableStreamUrl } from '../utils/channel-identity';
 import { normalizeXtreamBaseUrl, xtreamCredentialsFromLiveUrl } from '../utils/xtream-url';
 import { explicitQueryStreamId } from '../utils/xtream-live-match';
 
@@ -45,16 +45,28 @@ export function addressStreamId(ch: Channel, account: PlaylistEntry): string | u
     ? parsed.streamId : undefined;
 }
 
+// Catalog IDs can be alphanumeric. Only infer numeric IDs from portal URLs.
+export function liveChannelKey(accountId: string, id: string): string | undefined {
+  return /^[\w-]+$/.test(id) ? 'xc:' + encodeURIComponent(accountId) + ':' + id : undefined;
+}
+
 export function bindLiveChannel(
   ch: Channel, account: PlaylistEntry, pending: ReadonlySet<string> | undefined,
-  matches: ReadonlyMap<string, string[]>,
+  matches: ReadonlyMap<string, string[]>, unconfirmedPrefix?: string,
 ): void {
   if (!ch.playlistIds.includes(account.id)) return;
   const id = ch.liveStreamId || addressStreamId(ch, account);
-  if (!id || !/^\d+$/.test(id)) return;
-  if (ch.liveStreamId && ch.playlistIds.length > 1) ch.liveAccountId = account.id;
+  const stable = id && liveChannelKey(account.id, id);
   const old = pending?.size ? channelUrlKey(ch) : undefined;
-  const stable = 'xc:' + encodeURIComponent(account.id) + ':' + id;
+  if (!stable) {
+    // Keep new edits separate from a manual playlist or another account using this address.
+    if (unconfirmedPrefix && !ch.liveStreamId) {
+      const aliases = old && pending?.has(old) ? [old] : undefined;
+      bindChannelKey(ch, unconfirmedPrefix + channelExactStreamKey(ch), aliases);
+    }
+    return;
+  }
+  if (ch.liveStreamId && ch.playlistIds.length > 1) ch.liveAccountId = account.id;
   bindChannelKey(ch, stable, matches.get(stable) ?? (old && pending?.has(old) ? [old] : undefined));
 }
 
@@ -67,8 +79,12 @@ export function originalKeys(
   const at = url.search(/[?|]|%7c/i);
   const path = at < 0 ? url : url.slice(0, at);
   const suffix = url.slice(path.length);
-  const candidates = [fnv1a(id + '.ts' + suffix, account.live), fnv1a(id + '.m3u8' + suffix, account.live),
-    fnv1a(id + suffix, account.live), fnv1a(id + suffix, account.bare)];
+  // Switching formats can add a query or headers to a previously plain URL.
+  const candidates: string[] = [];
+  for (const tail of suffix ? [suffix, ''] : ['']) {
+    candidates.push(fnv1a(id + '.ts' + tail, account.live), fnv1a(id + '.m3u8' + tail, account.live),
+      fnv1a(id + tail, account.live), fnv1a(id + tail, account.bare));
+  }
   // A standard address after an edit may belong to a different original account.
   const livePath = /\/live\/[^/]+\/[^/]+\/\d+(?:\.ts|\.m3u8)?$/i.test(path);
   const end = account.portalLength;

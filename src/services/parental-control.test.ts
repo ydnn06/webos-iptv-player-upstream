@@ -265,6 +265,22 @@ describe('ParentalControlService', () => {
     expect(ParentalControlService.protects(liveParentalRequest(ch))).toBe(false);
   });
 
+  it.each([true, false])('resets deferred channel exceptions when setting a whole group locked=%s', locked => {
+    const ch: Channel = { id: 'ch1', url: 'http://host/a', name: 'Alpha', group: 'Group', playlistIds: ['a1'],
+      logo: '', extras: null, catchup: '', catchupSource: '', catchupDays: 0 };
+    bindChannelKey(ch, 'xc:a1:101', ['11111111', '22222222']);
+    const { target, parents } = liveParentalRequest(ch);
+    const other = { kind: 'live-channel', channelKey: '33333333' } as const;
+    ParentalControlService.setItemRule(other, 'protect');
+    ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: '11111111' }, 'allow');
+    if (!locked) ParentalControlService.setItemRule({ kind: 'live-channel', channelKey: '22222222' }, 'protect');
+    ParentalControlService.setGroupProtected(parents[0], locked);
+    expect(ParentalControlService.protects({ target, parents })).toBe(!locked);
+    ParentalControlService.clearItemRules([target]);
+    expect(ParentalControlService.protects({ target, parents })).toBe(locked);
+    expect(ParentalControlService.snapshot().itemRules).toEqual({ [parentalTargetKey(other)]: 'protect' });
+  });
+
   it('guards removing only a source that owns a lock', async () => {
     expect(ParentalControlService.guardsSourceRemoval('p1')).toBe(false);
     ParentalControlService.setItemRule({ kind: 'vod-item', accountId: 'a1', itemId: 'v1' }, 'allow');

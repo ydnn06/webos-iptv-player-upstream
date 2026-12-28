@@ -163,9 +163,13 @@ by start time, and the newest playback progress wins.
 During a catalog outage, a refresh keeps the last confirmed list for the
 same source configuration. Without one, the app can play the M3U without
 replacing the cache or completing migration. A verified portal path can
-still identify a stream. Other addresses use ordinary M3U keys; edits to
-those keys do not automatically follow a later address change. Only the
-catalog can confirm a direct address for migration. A migrated alarm's
+still identify a stream. After a settings edit, an exact direct stream
+seen in the same session can keep its confirmed key for the same account.
+For other unconfirmed streams, new edits use
+`xc:<playlist-id>:url:<exact-stream-hash>`. This hash includes tokens,
+headers and playback options. The app moves these records only when the
+same account's catalog confirms a unique match for the exact stream.
+An address change alone cannot establish that match. A migrated alarm's
 old launch key remains usable for the current session.
 
 Every user store uses `key` as its key path. The common record shape is:

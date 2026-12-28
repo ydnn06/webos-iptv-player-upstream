@@ -23,6 +23,7 @@ import {
 import { catchupYieldsToArchive, clearDerivedCatchup } from '../utils/catchup-url';
 import {
   channelKey,
+  bindChannelKey,
   channelUrlKey,
   alternateChannelKeys,
   matchesChannelKey,
@@ -36,7 +37,7 @@ import { createLogger } from '../utils/logger';
 import { isWebOS26OrLater } from '../utils/platform';
 import { noteConnectionLimit, requestXtreamConnectionLimits } from './connection-limits';
 import { StorageService } from './storage-service';
-import { addressStreamId, bindLiveChannel, originalKeys } from './xtream-live-keys';
+import { addressStreamId, bindLiveChannel, liveChannelKey, originalKeys } from './xtream-live-keys';
 import { releaseHeldRecord } from './held-records';
 import { LiveChannel, plainChannel } from './live-channel-block';
 import { ChannelCustomizationService, groupKeyOf } from './channel-customization';
@@ -124,6 +125,31 @@ interface CachedSources {
 // Only the given sources' share; the list itself when every channel is theirs.
 type EnabledSources = ReadonlyMap<string, readonly string[]>;
 
+type DirectKeys = Map<string, { key: string; alternates: readonly string[] } | null>;
+
+// After a settings edit we cannot replay the old list, but the same account
+// can still return an identical direct stream while its catalog is offline.
+function directStreamKeys(channels: Channel[], accountId: string): DirectKeys {
+  const keys: DirectKeys = new Map();
+  const prefix = 'xc:' + encodeURIComponent(accountId) + ':';
+  for (const ch of channels) {
+    if (!ch.xtreamDirect || !ch.playlistIds.includes(accountId)) continue;
+    const key = channelKey(ch);
+    if (!key.startsWith(prefix)) continue;
+    const identity = channelExactStreamIdentity(ch);
+    const previous = keys.get(identity);
+    if (previous !== undefined) {
+      if (previous && previous.key !== key) keys.set(identity, null);
+      continue;
+    }
+    // A manual alias exists only as long as the two sources still overlap.
+    const manual = ch.playlistIds.length > 1 ? channelUrlKey(ch) : undefined;
+    const aliases = alternateChannelKeys(ch, key);
+    keys.set(identity, { key, alternates: manual ? aliases.filter(alias => alias !== manual) : aliases });
+  }
+  return keys;
+}
+
 // TODO post v1.22.0: Retire the pending-key and migration paths with
 // live-migration.ts, not bindLiveChannel.
 // An incomplete merge must not expose a shared channel before its Xtream
@@ -132,10 +158,12 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
   const account = sources.find(source => source.source === 'xtream' && source.xtream);
   if (!account) return null;
   const keys = StorageService.liveChannelKeys();
+  const unconfirmedPrefix = 'xc:' + encodeURIComponent(account.id) + ':url:';
+  const unconfirmed = StorageService.unconfirmedLiveKeys(unconfirmedPrefix);
   const original = keys.pending?.accounts.find(entry => entry.id === account.id);
   const pending = new Set(original && (cachedAt === undefined || cachedAt !== original.checkedAt) ? keys.pending?.keys : []);
   const moves = new Map<string, string>();
-  const collecting = pending.size > 0;
+  const collecting = pending.size > 0 || unconfirmed.size > 0;
   const readOnly = collecting && (!StorageService.canMigrateLiveChannels() || StorageService.getPlaylists().some(
     source => source.source !== 'xtream' && !isSourceEnabled(source)));
   let postponed = readOnly;
@@ -143,10 +171,10 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
     accountId: account.id,
     collecting,
     defer: sources.length > 1 || collecting,
-    bind(channels: Channel[], incomplete = false) {
+    bind(channels: Channel[], incomplete = false, direct?: DirectKeys) {
       postponed = readOnly || incomplete;
       const matches = new Map<string, string[]>();
-      if (original && collecting) {
+      if (collecting) {
         const candidates = new Map<string, string | null>();
         for (const item of StorageService.getReminders()) {
           if (item.playlistIds?.length && !item.playlistIds.includes(account.id)) candidates.set(item.channelKey, null);
@@ -157,12 +185,20 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
             const manual = channelUrlKey(ch);
             if (pending.has(manual)) candidates.set(manual, null);
           }
-          if (!belongs || ch.directExactOnly) continue;
+          if (!belongs) continue;
           // A verified portal path can restore access rules, but cannot authorize migration.
           const id = ch.liveStreamId || (postponed && addressStreamId(ch, account));
           if (!id) continue;
-          const stable = 'xc:' + encodeURIComponent(account.id) + ':' + id;
-          for (const old of originalKeys(ch, id, original, pending, keys.pending?.accounts)) {
+          const stable = liveChannelKey(account.id, id);
+          if (!stable) continue;
+          // Token variants share an old URL hash, but have distinct exact outage keys.
+          const previousKeys = original && pending.size && !ch.directExactOnly
+            ? originalKeys(ch, id, original, pending, keys.pending?.accounts) : [];
+          if (unconfirmed.size && ch.liveStreamId) {
+            const key = unconfirmedPrefix + channelExactStreamKey(ch);
+            if (unconfirmed.has(key)) previousKeys.push(key);
+          }
+          for (const old of previousKeys) {
             const previous = candidates.get(old);
             candidates.set(old, previous === undefined || previous === stable ? stable : null);
           }
@@ -179,12 +215,24 @@ function liveKeyBinder(sources: PlaylistEntry[], cachedAt?: number) {
           pending.delete(old);
         });
       }
-      for (const ch of channels) bindLiveChannel(ch, account, postponed ? pending : undefined, matches);
+      for (const ch of channels) {
+        const known = direct?.size && !ch.liveStreamId && ch.playlistIds.includes(account.id)
+          && direct.get(channelExactStreamIdentity(ch));
+        if (known) {
+          ch.xtreamDirect = true;
+          bindChannelKey(ch, known.key, known.alternates);
+        } else {
+          bindLiveChannel(ch, account, postponed ? pending : undefined, matches, direct && unconfirmedPrefix);
+        }
+      }
     },
     finish(): Promise<void> | undefined {
-      if (postponed || !original || !keys.pending || (!moves.size && (cachedAt === undefined || !pending.size))) return;
-      const accounts = keys.pending.accounts.map(item => item === original ? { ...item, checkedAt: cachedAt } : item);
-      const next = pending.size ? { pending: { accounts, keys: Array.from(pending) } } : {};
+      if (postponed || (!moves.size && (cachedAt === undefined || !pending.size))) return;
+      let next = keys;
+      if (original && keys.pending && (cachedAt === undefined || cachedAt !== original.checkedAt)) {
+        const accounts = keys.pending.accounts.map(item => item === original ? { ...item, checkedAt: cachedAt } : item);
+        next = pending.size ? { pending: { accounts, keys: Array.from(pending) } } : {};
+      }
       if (!moves.size) {
         StorageService.saveLiveChannelKeys(next);
         return;
@@ -709,6 +757,7 @@ class PlaylistServiceImpl {
     const bindKeys = liveKeyBinder(playlists);
     const signature = JSON.stringify(playlists);
     const canKeep = bindKeys && signature === this.confirmedSources && this.allChannels.length > 0;
+    const direct = bindKeys && !canKeep ? directStreamKeys(this.allChannels, bindKeys.accountId) : undefined;
     const sources = base
       ? playlists.filter(pl => !base.sourceIds.includes(pl.id))
       : playlists;
@@ -905,7 +954,7 @@ class PlaylistServiceImpl {
           const onChannels = progressive && !allChannels.length && !bindKeys?.defer
             ? (batch: Channel[]) => {
                 if (this.progressive !== progressive) return;
-                bindKeys?.bind(batch);
+                bindKeys?.bind(batch, !!incompleteLiveSource, incompleteLiveSource ? direct : undefined);
                 if (!this.appendProgressive(progressive, batch)) return;
                 streamed = true;
                 options.onChannels?.();
@@ -1156,7 +1205,7 @@ class PlaylistServiceImpl {
       : false;
     // A missing manual source may own an old URL key that looks unique in a partial list.
     const deferMigration = !!incompleteLiveSource || failedSourceIds.size > 0;
-    if (!adopted) bindKeys?.bind(allChannels, deferMigration);
+    if (!adopted) bindKeys?.bind(allChannels, deferMigration, incompleteLiveSource ? direct : undefined);
     if (bindKeys && !deferMigration) {
       const migration = bindKeys.finish();
       if (migration) {

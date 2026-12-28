@@ -166,7 +166,8 @@ describe('XtreamClient live archive metadata', () => {
         tv_archive: 1,
         tv_archive_duration: '7',
       },
-      { stream_id: '11', tv_archive: '0', tv_archive_duration: 0 },
+      { stream_id: ' 11 ', tv_archive: '0', tv_archive_duration: 0 },
+      { stream_id: ' ' },
       { tv_archive: 1, tv_archive_duration: 3 },
     ]));
     expect(await createXtreamClient(creds).getLiveStreams()).toEqual([

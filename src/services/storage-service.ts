@@ -651,8 +651,12 @@ function writePreference<T>(key: string, entries: Record<string, T>, value: T | 
 function snapshotLiveKeys(data: UserDataState | null): LiveKeys {
   const sources = get<PlaylistEntry[]>('playlists', []);
   if (!sources.some(pl => pl.source === 'xtream')) return {};
+  return initialLiveKeys(sources, savedLiveKeys(data, key => /^[0-9a-f]{8}$/.test(key)));
+}
+
+function savedLiveKeys(data: UserDataState | null, accept: (key: string) => boolean): Set<string> {
   const keys = new Set<string>();
-  const add = (key: string) => { if (/^[0-9a-f]{8}$/.test(key)) keys.add(key); };
+  const add = (key: string) => { if (typeof key === 'string' && accept(key)) keys.add(key); };
   const custom = data ? data.channelCustomization : StorageService.getChannelCustomization();
   const parental = data ? data.parentalControl : StorageService.getParentalControl();
   (data?.favorites ?? StorageService.getFavorites()).forEach(add);
@@ -675,7 +679,7 @@ function snapshotLiveKeys(data: UserDataState | null): LiveKeys {
     data?.qualityPicks ?? get('quality_picks', {}), data?.channelResume ?? get('channel_resume', {}),
   ]) Object.keys(entries).forEach(add);
   for (const key of Object.keys(data?.catchupProgress ?? get('catchup_progress', {}))) add(key.split('|')[0]);
-  return initialLiveKeys(sources, keys);
+  return keys;
 }
 
 const liveFields: Record<keyof LiveData, string> = {
@@ -944,6 +948,9 @@ export const StorageService = {
   },
   liveChannelKeys(): LiveKeys {
     return userData?.liveKeys ?? get<LiveKeys>(LIVE_KEYS, {});
+  },
+  unconfirmedLiveKeys(prefix: string): Set<string> {
+    return savedLiveKeys(userData, key => key.startsWith(prefix));
   },
   canMigrateLiveChannels(): boolean {
     return userData !== null;
