@@ -248,8 +248,8 @@ export class PlayerTracks {
     void this.restoreOnlineSubtitle(vod);
     if (this.embedded && (mode !== 'probe' || this.embedded.url !== vod.url)) this.releaseEmbedded();
     const format = vodInspectionMode(vod.url);
-    this.awaitingProxyTracks = mode === 'proxy' && (format === 'mkv' || format === 'mp4');
-    if (mode === 'probe' && format === 'mkv') void this.loadEmbeddedSubtitles(vod, video);
+    this.awaitingProxyTracks = mode === 'proxy' && format !== null;
+    if (mode === 'probe' && (format === 'mkv' || format === 'webm')) void this.loadEmbeddedSubtitles(vod, video);
     if (mode !== 'proxy' && format === 'mp4') {
       const probe = this.options.getMediaProbe?.();
       if (probe && mode === 'probe') void this.loadEmbeddedSubtitles(vod, video, probe);
@@ -318,7 +318,8 @@ export class PlayerTracks {
   }
 
   private attachEmbedded(video: HTMLVideoElement, found: (IndexedTrack | ObservedTrack)[]): void {
-    const mp4 = this.attachedVod && vodInspectionMode(this.attachedVod.url) === 'mp4';
+    const container = (this.attachedVod && vodInspectionMode(this.attachedVod.url)) ?? 'mkv';
+    const mp4 = container === 'mp4';
     let forcedCount = 0;
     let samples = 0;
     let restored = 0;
@@ -336,7 +337,7 @@ export class PlayerTracks {
         restored += cues.resolvedSamples;
       }
       const subtitle: SidecarSubtitle = {
-        id: `${mp4 ? 'mp4' : 'mkv'}:${cues.track.number}`,
+        id: `${container}:${cues.track.number}`,
         name: cues.track.name || subtitleLanguageName(lang) || t('player.subtitleFallback', { number: cues.track.number }),
         lang,
         url: '',
@@ -347,7 +348,7 @@ export class PlayerTracks {
     }
     this.embeddedSubtitles = true;
     log.info('Embedded tracks', 'event=vod.subtitle.tracks', this.options.playbackLabel(),
-      `container=${mp4 ? 'mp4' : 'mkv'}`, `source=${this.observed ? 'proxy' : 'range'}`,
+      `container=${container}`, `source=${this.observed ? 'proxy' : 'range'}`,
       `tracks=${found.length}`, `forced=${forcedCount}`, `audio=${this.embeddedAudio.length}`,
       `paired=${+(!!this.embeddedAudio.length && this.audioOrderMatches(this.audioOptions()))}`,
       ...(mp4 ? [`tx3g=${found.length - webvtt}`, `wvtt=${webvtt}`] : [`ass=${styled}`, `utf8=${found.length - styled}`]),

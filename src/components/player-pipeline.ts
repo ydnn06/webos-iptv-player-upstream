@@ -1260,6 +1260,7 @@ export class PlayerPipeline {
       }
       if (!result.ok) {
         route.direct = true;
+        if (route.mode) this.callbacks.onInspection?.({ tracks: [] });
         log.warn('Local proxy unavailable', 'event=playback.proxy.failed', this.callbacks.playbackLabel(token),
           `reason=${result.reason}`, 'fallback=video');
         this.loadSource(url, null, token, opts);
@@ -1278,7 +1279,10 @@ export class PlayerPipeline {
         `serial=${+(!adaptive && connectionPolicy(opts.proxyLimit ?? 0).singleConnection)}`);
       const current = () => this.loadToken === token && this.proxyToken === result.token;
       const failed = (reason: string) => {
-        if (current()) log.warn('VOD inspection unavailable', 'event=vod.proxy.inspection', label,
+        if (!current()) return;
+        // A saved sidecar selection may be waiting for embedded track discovery.
+        this.callbacks.onInspection?.({ tracks: [] });
+        log.warn('VOD inspection unavailable', 'event=vod.proxy.inspection', label,
           `container=${inspection}`, 'outcome=failed', `reason=${reason}`);
       };
       let received = false;

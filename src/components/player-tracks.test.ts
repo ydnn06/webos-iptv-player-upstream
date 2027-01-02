@@ -2176,6 +2176,23 @@ describe('PlayerTracks', () => {
       expect(probeMkvSubtitles).not.toHaveBeenCalled();
     });
 
+    it('lists the embedded WebM tracks without a second reader in proxy mode', async () => {
+      mkvVideo();
+      const request = vodRequest({ url: 'http://host/movie/1.WEBM?x=1' });
+      vod = request;
+      channel = null;
+      probeMkvSubtitles.mockClear();
+      const first = embeddedTrack(2, 'Track 1', 'l1');
+      probeMkvSubtitles.mockResolvedValueOnce({ outcome: 'found', tracks: [first] });
+      tracks.attachVod(request);
+      await vi.waitFor(() => expect(tracks.getSubtitleTracks().map(t => t.label)).toEqual(['Track 1']));
+      tracks.resetForLoad(true);
+      tracks.attachVod(request, 'proxy');
+      tracks.inspectVod({ tracks: [first.track] });
+      expect(tracks.getSubtitleTracks().map(t => t.label)).toEqual(['Track 1']);
+      expect(probeMkvSubtitles).toHaveBeenCalledTimes(1);
+    });
+
     it('lists the embedded tracks', async () => {
       mkvVideo();
       const request = vodRequest({ url: 'http://host/movie/1.mkv' });

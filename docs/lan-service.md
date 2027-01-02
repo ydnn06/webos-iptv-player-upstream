@@ -237,6 +237,9 @@ inspection. A 200 starts at zero; a 206 must have a valid Content-Range.
 HEAD, errors and encoded responses do not feed it. No inspection request
 goes upstream. A missing header or tail can leave stream info incomplete.
 
+WebM and MKV share track discovery. An empty `tracks` list tells the
+player that it can finish selecting a native or external subtitle.
+
 MKV ASS/SSA tracks include `assHeader` with the script and styles from
 `CodecPrivate` (32 KiB per track, 64 KiB of serialized headers across
 the proxy session). Their timed text is the original Matroska dialogue

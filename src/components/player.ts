@@ -1559,14 +1559,15 @@ export class Player {
 
   private attachVodTracks(v: VodPlayback): void {
     const format = vodInspectionMode(v.url);
-    const limited = (format === 'mkv' || format === 'mp4') && this.vodLimit !== undefined
+    const limited = format !== null && this.vodLimit !== undefined
       && !connectionPolicy(this.vodLimit).allowSubtitleProbe;
-    const mode = this.vodProxy ? 'proxy' : limited ? 'disabled' : 'probe';
+    const mode = this.vodProxy && !this.vodProxy.direct ? 'proxy'
+      : this.vodProxy || limited ? 'disabled' : 'probe';
     const limit = this.vodLimit;
     log.info('VOD playback policy', 'event=vod.playback.policy', this.playbackLabel(),
       `container=${format ?? 'other'}`, `route=${this.vodProxy ? this.vodProxy.direct ? 'fallback' : 'proxy' : 'direct'}`,
       `limit=${limit === undefined ? 'unchecked' : limit === 1 ? 'single' : limit > 1 ? 'multiple' : 'unknown'}`,
-      `subtitles=${format !== 'mkv' && format !== 'mp4' || this.vodProxy?.direct ? 'native' : mode}`);
+      `subtitles=${format === null || this.vodProxy?.direct ? 'native' : mode}`);
     this.tracks.attachVod(v, mode);
   }
 

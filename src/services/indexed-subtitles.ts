@@ -1,5 +1,6 @@
 import { FetchSession } from '../utils/fetch-session';
 import { createLogger } from '../utils/logger';
+import { vodInspectionMode } from '../utils/url';
 import type { ProgressiveCueSource } from './vod-subtitles';
 import type { VttCue } from '../utils/webvtt';
 import type { SavedTrack, SavedCue } from './indexed-cue-cache';
@@ -55,6 +56,10 @@ export class RangeReader {
 
   constructor(private readonly url: string, private readonly gapMs = MIN_REQUEST_GAP_MS) {
     this.current = url;
+  }
+
+  get container() {
+    return vodInspectionMode(this.url) ?? 'mkv';
   }
 
   read(start: number, length: number, signal: AbortSignal): Promise<Uint8Array> {
@@ -272,7 +277,7 @@ export abstract class IndexedTrackCues<P extends CuePoint, T extends InspectionT
           this.active = false;
           log.warn('Embedded subtitle load paused', 'event=vod.subtitle.embedded.failed', `reason=${failed}`,
             `loaded=${this.resolvedSamples}`, `total=${this.points.length}`,
-            `container=${this.track.mp4Codec ? 'mp4' : 'mkv'}`, `track=${this.track.number}`);
+            `container=${this.reader.container}`, `track=${this.track.number}`);
           this.onPaused?.();
         } else {
           await wait(BACKOFF_MS * Math.pow(2, this.failures - 1), this.abort.signal);

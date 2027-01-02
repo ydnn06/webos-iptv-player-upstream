@@ -1,7 +1,7 @@
 # VOD subtitles (Xtream movies & episodes)
 
 How this app handles subtitles for **VOD** — Xtream movies and series episodes, played as
-progressive `<video src>` (mp4/mkv) through the native pipeline. Two independent sources feed one
+progressive `<video src>` (MP4, MKV or WebM) through the native pipeline. Two independent sources feed one
 picker: subtitles muxed **in the container**, and **sidecar** files listed by the panel. Sidecars
 render one of two ways by format: SRT/WebVTT through a reusable application-created `TextTrack`,
 ASS/SSA through an `assjs` overlay.
@@ -85,14 +85,14 @@ fragmented sample runs and complex edit lists are not handled by this path.
 If the index is at the end, earlier samples outside the retained prefix
 are available only if playback reads their bytes again.
 
-### Text subtitles inside an MKV
+### Text subtitles inside MKV and WebM
 
 **Settings → Advanced → Playback → Proxy for movies and series** is off by
 default. When enabled, all HTTP(S) movies and episodes use the
-[loopback proxy](lan-service.md#optional-vod-inspection). For MKV it reads Tracks
+[loopback proxy](lan-service.md#optional-vod-inspection). For MKV and WebM it reads Tracks
 and subtitle blocks from the bytes requested by the player, without a
 separate media probe, Cues lookup or subtitle download. The same proxy
-reads metadata for MP4, M4V, MOV and WebM. It does not transcode media.
+reads metadata for MP4, M4V and MOV. It does not transcode media.
 
 The proxy observes supported text tracks even with subtitles off. A seek
 can miss a cue outside the retained window or in a skipped part of the
@@ -100,7 +100,7 @@ file. No missing bytes are fetched and a partial track is never cached as
 a complete index. If the proxy cannot open, the title plays directly
 without independent probes. Native and external subtitles remain available.
 
-**Direct playback (default).** On webOS the app skips the following MKV
+**Direct playback (default).** On webOS the app skips the following MKV and WebM
 subtitle reads if the connection limit is one or unknown at title start.
 The media information probe is independent of this limit.
 
@@ -108,7 +108,7 @@ The webOS native pipeline can play an MKV's video and audio without exposing its
 `S_TEXT/ASS`, or `S_TEXT/SSA` subtitles. The app reads them with HTTP range requests and
 never a full download (`src/parsers/mkv-subtitles.ts`, `src/services/mkv-embedded-subtitles.ts`):
 
-1. **Probe** (on every `.mkv` VOD, in the background, 3 s after the item opens so the video and
+1. **Probe** (on `.mkv` and `.webm` VOD, in the background, 3 s after the item opens so the video and
    the stream probe open the file first): read the first 256 KB for the Tracks (number, name,
    language, forced, content encoding) and the SeekHead's pointer to the **Cues** index near the
    end of the file (following a second SeekHead when the first only points to it), then read the

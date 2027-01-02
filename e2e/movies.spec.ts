@@ -24,13 +24,15 @@ const SAMPLE_ASS = [
   '',
 ].join('\n');
 
+type MovieFormat = 'mkv' | 'webm' | 'mp4';
+
 // Seed one Xtream account (enables the tab bar) and stub the player_api.php
 // catalog calls + the get.php/xmltv.php the live path uses. With `subtitles`,
 // get_vod_info advertises an SRT sidecar; with `ass`, an ASS sidecar. The routed
 // .srt/.ass URLs serve small bodies.
 async function seedMovies(
   page: import('@playwright/test').Page,
-  opts: { subtitles?: boolean; ass?: boolean; streams?: number; backdrop?: boolean; name?: string; mkv?: Uint8Array; mp4?: Uint8Array } = {},
+  opts: { subtitles?: boolean; ass?: boolean; streams?: number; backdrop?: boolean; name?: string; file?: Uint8Array; format?: MovieFormat } = {},
 ): Promise<void> {
   await page.route('**/get.php*', (route) =>
     route.fulfill({ status: 200, contentType: 'application/x-mpegurl', body: SAMPLE_M3U }));
@@ -45,7 +47,7 @@ async function seedMovies(
       const streams = opts.streams
         ? Array.from({ length: opts.streams }, (_, i) => (
           { stream_id: 100 + i, name: `Movie ${String(i)}`, stream_icon: '', container_extension: 'mp4', category_id: '1' }))
-        : [{ stream_id: 10, name: opts.name ?? 'Movie One', stream_icon: '', container_extension: opts.mkv ? 'mkv' : 'mp4', category_id: '1' }];
+        : [{ stream_id: 10, name: opts.name ?? 'Movie One', stream_icon: '', container_extension: opts.format ?? 'mp4', category_id: '1' }];
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(streams) });
     }
     if (url.includes('get_vod_info')) {
@@ -78,11 +80,11 @@ async function seedMovies(
   // The movie file itself: a small response so play() doesn't hang the test.
   await page.route('**/movie/**', (route) => {
     const range = /bytes=(\d+)-(\d*)/.exec(route.request().headers().range ?? '');
-    const file = opts.mkv ?? opts.mp4;
+    const file = opts.file;
     if (file && range) {
       const start = Number(range[1]);
       const end = range[2] ? Math.min(Number(range[2]) + 1, file.length) : file.length;
-      return route.fulfill({ status: 206, contentType: opts.mkv ? 'video/x-matroska' : 'video/mp4',
+      return route.fulfill({ status: 206, contentType: opts.format === 'mkv' ? 'video/x-matroska' : opts.format === 'webm' ? 'video/webm' : 'video/mp4',
         headers: { 'Content-Range': `bytes ${start}-${end - 1}/${file.length}` },
         body: Buffer.from(file.subarray(start, end)) });
     }
@@ -750,8 +752,8 @@ test('VOD Right opens the menu while the OSD is hidden and seeks while it shows'
   await expect(menu).toBeHidden();
 });
 
-async function startFakeVod(page: Page, mkv?: Uint8Array, mp4?: Uint8Array): Promise<void> {
-  await seedMovies(page, { mkv, mp4 });
+async function startFakeVod(page: Page, file?: Uint8Array, format: MovieFormat = file ? 'mkv' : 'mp4'): Promise<void> {
+  await seedMovies(page, { file, format });
   await routeLiveManifest(page);
   await neuterVideo(page);
   await page.goto('/');
@@ -1053,7 +1055,7 @@ test('direct MP4 automatically shows the forced track matching the file audio an
     audio: [{ language: 'qaa' }, { language: 'qab', enabled: true }],
     language: 'qab', role: 'forced-subtitle',
   });
-  await startFakeVod(page, undefined, Buffer.concat([meta, mdat]));
+  await startFakeVod(page, Buffer.concat([meta, mdat]), 'mp4');
   const video = page.locator('#video-player');
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) =>
     (v.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text)).toBe('Alpha');
@@ -1074,7 +1076,7 @@ test('direct MP4 shares the header probe and loads timed text on selection for t
   page.on('request', request => {
     if (request.url().includes('/movie/') && request.resourceType() !== 'media') reads.push(request.headers().range);
   });
-  await startFakeVod(page, undefined, Buffer.concat([meta, mdat]));
+  await startFakeVod(page, Buffer.concat([meta, mdat]), 'mp4');
   await page.mouse.move(1900, 540);
   const menu = page.locator('#player-menu');
   await menu.getByText('Subtitles', { exact: true }).click();
@@ -1108,7 +1110,7 @@ test('MP4 sync moves simultaneous WebVTT cues together without applying tx3g cla
   const line = (text: string, pos: number) => box('vttc', box('sttg', Buffer.from(`line:${pos}%`)), box('payl', Buffer.from(text)));
   const sample = Buffer.concat([line('<c.tx-00000000-100>Alpha</c>', 10), line('Bravo', 80)]);
   const { meta, mdat } = buildMp4([sample, box('vtte'), box('vtte')], { codec: 'wvtt' });
-  await startFakeVod(page, undefined, Buffer.concat([meta, mdat]));
+  await startFakeVod(page, Buffer.concat([meta, mdat]), 'mp4');
   await page.mouse.move(1900, 540);
   const menu = page.locator('#player-menu');
   await menu.getByText('Subtitles', { exact: true }).click();
@@ -1293,6 +1295,21 @@ test('a late native duplicate keeps MKV subtitle focus and OK selects its new pl
   await pointerRow.click();
   expect(await page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
     Array.from(video.textTracks, track => track.mode))).toEqual(['disabled', 'showing']);
+});
+
+test('selects a supported embedded text track from a WebM URL', async ({ page }) => {
+  const file = buildMkv([{ number: 2, type: 17, codec: 'S_TEXT/UTF8', language: 'l1', name: 'Track 1' }],
+    [{ track: 2, time: 1000, duration: 2500, text: 'Line 1' }]);
+  const found = page.waitForEvent('console', msg => msg.text().includes('event=vod.subtitle.tracks')
+    && msg.text().includes('container=webm source=range'));
+  await startFakeVod(page, file.bytes, 'webm');
+  await found;
+  await page.mouse.move(1900, 540);
+  const menu = page.locator('#player-menu');
+  await menu.getByText('Subtitles', { exact: true }).click();
+  await menu.getByText('Track 1', { exact: true }).click();
+  await expect.poll(() => page.locator('#video-player').evaluate((video: HTMLVideoElement) =>
+    (video.textTracks[0]?.cues?.[0] as VTTCue | undefined)?.text)).toBe('Line 1');
 });
 
 test('a VOD sidecar subtitle creates its application track when selected', async ({ page }) => {

@@ -31,6 +31,11 @@ export interface CueStore {
 
 export const idbCueStore: CueStore = { get: getCachedSubtitle, set: setCachedSubtitle };
 
+function cacheContainer(key: string): string {
+  if (key.startsWith('mp4:')) return 'mp4';
+  return key.startsWith('webm:') ? 'webm' : 'mkv';
+}
+
 /** The tracks saved for `key`, if they were read from the same file. */
 export async function readSavedTracks<P>(store: CueStore, key: string, file: string): Promise<Record<string, SavedTrack<P>> | null> {
   const label = store.label ?? '';
@@ -41,7 +46,7 @@ export async function readSavedTracks<P>(store: CueStore, key: string, file: str
     return saved && saved.v === VERSION && saved.file === file && saved.tracks ? saved.tracks : null;
   } catch {
     log.warn('Saved embedded subtitles unreadable', 'event=vod.subtitle.cache.failed', label,
-      `container=${key.startsWith('mp4:') ? 'mp4' : 'mkv'}`, 'operation=read');
+      `container=${cacheContainer(key)}`, 'operation=read');
     return null;
   }
 }
@@ -61,7 +66,7 @@ export function persistTracks<P>(store: CueStore, key: string, file: string, tra
     if (reported) return;
     reported = true;
     log.warn('Embedded subtitles not saved', 'event=vod.subtitle.cache.failed', label,
-      `container=${saveIndex ? 'mkv' : 'mp4'}`, 'operation=write');
+      `container=${cacheContainer(key)}`, 'operation=write');
   };
   const save = (): void => {
     timer = null;

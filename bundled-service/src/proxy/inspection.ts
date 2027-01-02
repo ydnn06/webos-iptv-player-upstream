@@ -1,6 +1,5 @@
 import { isSafeInteger } from '../compat';
 import type { EmbeddedAudioTrack, InspectionCue, InspectionMode, InspectionUpdate, InspectionTrack } from '../shared/inspection';
-import type { MediaInfo } from '../shared/media-info';
 import { parseMkvTracksInfo } from '../shared/mkv-info';
 import { EL, eachElement, parseTrack, type MkvSubtitleTrack } from '../shared/mkv-tracks';
 import { InspectionReader, type Block, type Sink } from './inspection-reader';
@@ -267,12 +266,6 @@ export class VodInspector implements Sink {
     this.positionCount++;
   }
 
-  info(info: MediaInfo): void {
-    if (this.stopped) return;
-    this.emit({ info });
-    this.stop();
-  }
-
   private sendSample = (cue: InspectionCue): void => this.emit({ cues: [cue] });
 
   movie(movie: Mp4Movie): void {
@@ -294,11 +287,6 @@ export class VodInspector implements Sink {
   tracks(bytes: Uint8Array): void {
     if (this.discovered || this.stopped) return;
     const info = parseMkvTracksInfo(bytes);
-    if (this.mode === 'webm') {
-      if (info) this.info(info);
-      else this.stop();
-      return;
-    }
     const tracks: InspectionTrack[] = [];
     let headerBudget = 64 * 1024;
     const audioTracks: EmbeddedAudioTrack[] = [];

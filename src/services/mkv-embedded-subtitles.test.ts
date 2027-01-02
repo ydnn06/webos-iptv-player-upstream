@@ -145,6 +145,22 @@ describe('saved tracks', () => {
     expect(requests.map(r => r.start)).toEqual([0, replaced.cuesPosition, replaced.cuesPosition]);
   });
 
+  it('keeps WebM cues separate when a title changes container', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const options = { ...FAST, cacheKey: 'a1:vod:1', store: memoryStore() };
+    const read = async (url: string, line: string) => {
+      serve(buildMkv([VIDEO, TEXT_1], [{ ...BLOCKS[0], text: line }]).bytes);
+      const cues = trackOf(await probeMkvSubtitles(url, new AbortController().signal, options));
+      cues.focus(0);
+      const text = (await cues.done)[0].text;
+      cues.stop();
+      await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+      return text;
+    };
+    expect(await read(URL_1, 'First')).toBe('First');
+    expect(await read('http://host/movie/1.webm', 'Other')).toBe('Other');
+  });
+
   it('probes as usual when the saved data is unreadable', async () => {
     const store = memoryStore();
     store.data.set('mkv:a1:vod:1', '{not json');

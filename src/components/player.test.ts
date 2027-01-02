@@ -6691,16 +6691,22 @@ describe('Player VOD mode', () => {
     player.stop();
   });
 
-  it.each([0, 1, 2])('keeps the direct VOD probe policy for limit %i across reloads', async limit => {
-    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Web0S Chrome/87.0');
-    noteConnectionLimit('x1', limit);
+  function initReloadableVideo(): void {
     const video = document.createElement('video');
     container.appendChild(video);
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     player.init(video);
-    const item = req({ url: 'http://host/a.mkv' });
+  }
+
+  it.each([
+    ['mkv', 0], ['mkv', 1], ['mkv', 2], ['webm', 0], ['webm', 1], ['webm', 2],
+  ] as const)('keeps the direct %s VOD probe policy for limit %i across reloads', async (extension, limit) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Web0S Chrome/87.0');
+    noteConnectionLimit('x1', limit);
+    initReloadableVideo();
+    const item = req({ url: 'http://host/a.' + extension });
     const subtitles = vi.spyOn(mkv, 'probeMkvSubtitles').mockResolvedValue({ outcome: 'none' });
     vi.mocked(probeMedia).mockClear();
     player.playVod(item);
@@ -6741,6 +6747,36 @@ describe('Player VOD mode', () => {
       `container=mp4 route=direct limit=${['unknown', 'single', 'multiple'][limit]} subtitles=${limit > 1 ? 'probe' : 'disabled'}`)]);
     expect(policy[0]).not.toContain('http');
     expect(player.getAudioTracks().map(track => track.label)).toEqual(['qaa', 'qab']);
+    player.stop();
+  });
+
+  it.each(['open', 'inspection'])('finishes WebM track discovery after a proxy %s failure without probing', async failure => {
+    initReloadableVideo();
+    vi.mocked(StorageService.getVodProxy).mockReturnValueOnce(true);
+    vi.mocked(probeMedia).mockClear();
+    const subtitles = vi.spyOn(mkv, 'probeMkvSubtitles');
+    vi.spyOn(proxy, 'openStreamProxy').mockResolvedValue(failure === 'open'
+      ? { ok: false, reason: 'timeout' }
+      : { ok: true, token: 'one', url: 'http://127.0.0.1:1/a.webm' });
+    const observe = vi.spyOn(proxy, 'observeStreamProxy').mockReturnValue(vi.fn());
+    vi.spyOn(proxy, 'closeStreamProxy').mockResolvedValue({});
+    const item = req({ url: 'http://host/a.webm' });
+    const state = player as unknown as {
+      tracks: { awaitingProxyTracks: boolean };
+      reloadVod(v: typeof item, retry: boolean): void;
+    };
+    player.playVod(item);
+    expect(state.tracks.awaitingProxyTracks).toBe(true);
+    await flush();
+    if (failure === 'inspection') observe.mock.calls[0][2]!('luna');
+    expect(state.tracks.awaitingProxyTracks).toBe(false);
+    if (failure === 'open') {
+      state.reloadVod(item, true);
+      await flush();
+      expect(state.tracks.awaitingProxyTracks).toBe(false);
+    }
+    expect(probeMedia).not.toHaveBeenCalled();
+    expect(subtitles).not.toHaveBeenCalled();
     player.stop();
   });
 

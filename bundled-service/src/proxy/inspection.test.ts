@@ -351,10 +351,20 @@ describe('VOD response inspection', () => {
     expect(cues).toMatchObject([{ track: 2, start: 1.5, end: 2.2, text }]);
   });
 
-  it('reports WebM metadata only', () => {
+  it('reports WebM metadata and supported text tracks from the same response', () => {
+    const { read, updates, cues } = inspect('webm');
+    read(buildMkv([video, subtitle], [{ ...line, duration: 500 }], { omitCues: true }).bytes, 0, 3);
+    expect(updates[0]).toMatchObject({
+      info: { videoCodec: 'av01' },
+      tracks: [{ number: 2, language: 'l1' }],
+    });
+    expect(cues).toMatchObject([{ track: 2, start: 1.5, end: 2, text: 'Line 1' }]);
+  });
+
+  it('finishes WebM track discovery when there is only video', () => {
     const { read, updates } = inspect('webm');
-    read(buildMkv([video, subtitle], [line]).bytes);
-    expect(updates).toEqual([{ info: expect.objectContaining({ videoCodec: 'av01' }) }]);
+    read(buildMkv([video], []).bytes);
+    expect(updates).toMatchObject([{ info: { videoCodec: 'av01' }, tracks: [] }]);
   });
 
   it('respects signed offsets, scale and duration, skipping malformed, laced and nested video bytes', () => {

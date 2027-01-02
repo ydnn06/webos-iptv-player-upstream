@@ -125,7 +125,7 @@ export interface ProbeOptions {
 }
 
 /**
- * Finds the text subtitles muxed into an MKV. Reads the front of the file and
+ * Finds the text subtitles muxed into MKV or WebM. Reads the front of the file and
  * its Cues index; the cues themselves load once a track is shown.
  */
 export async function probeMkvSubtitles(
@@ -138,7 +138,8 @@ export async function probeMkvSubtitles(
   try {
     await wait(options.delayMs ?? PROBE_DELAY_MS, signal);
     if (signal.aborted) return { outcome: 'failed' };
-    outcome = await probe(reader, signal, options.cacheKey ? { key: `mkv:${options.cacheKey}`, store: options.store ?? idbCueStore } : null);
+    outcome = await probe(reader, signal, options.cacheKey
+      ? { key: `${reader.container}:${options.cacheKey}`, store: options.store ?? idbCueStore } : null);
   } catch (error) {
     if (signal.aborted) return { outcome: 'failed' };
     log.warn('Embedded subtitle probe failed', 'event=vod.subtitle.embedded', 'outcome=failed',
@@ -156,7 +157,7 @@ export async function probeMkvSubtitles(
   } else if (outcome.outcome === 'no_index') {
     log.info('Embedded subtitles not indexed', 'event=vod.subtitle.embedded', 'outcome=no_index');
   } else if (outcome.outcome === 'none') {
-    log.info('No readable MKV subtitle tracks', 'event=vod.subtitle.embedded', 'outcome=none');
+    log.info('No readable embedded subtitle tracks', 'event=vod.subtitle.embedded', 'outcome=none');
   }
   return outcome;
 }
